@@ -7,15 +7,18 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -742,6 +745,20 @@ func TestAppCommands(t *testing.T) {
 	}
 	if !e.udpDirect.Load() {
 		t.Fatal("UDP setting ignored")
+	}
+}
+
+func TestDetach(t *testing.T) {
+	if os.Getenv("TEST_DETACH") != "" {
+		detach()
+		fmt.Println("own group:", syscall.Getpgrp() == os.Getpid())
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestDetach$")
+	cmd.Env = append(os.Environ(), "TEST_DETACH=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "own group: true") {
+		t.Fatalf("%v: %s", err, out)
 	}
 }
 

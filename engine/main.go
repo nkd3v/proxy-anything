@@ -52,6 +52,7 @@ func main() {
 	var out io.Writer = os.Stdout
 	var in io.Reader
 	if *control != "" {
+		detach()
 		conn, err := net.Dial("unix", *control)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -69,6 +70,13 @@ func main() {
 		events.Send(map[string]string{"type": "error", "message": err.Error()})
 		os.Exit(1)
 	}
+}
+
+// detach leaves the process group of the macOS helper that ran us as root. The
+// helper exits whenever memory runs short, and launchd then terminates its whole
+// group. Our lifetime depends on the control socket instead.
+func detach() {
+	_, _ = syscall.Setsid() // fails only if we already lead a group of our own
 }
 
 func serve(ctx context.Context, cancel context.CancelFunc, events *Events, in io.Reader, routes []string, dns, udpDirect bool) error {
