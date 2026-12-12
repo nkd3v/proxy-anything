@@ -66,3 +66,15 @@ cd engine
 go test -race .            # whole data path, in memory, no root
 LIVE=1 go test -run Live -v .   # real traffic through this Mac's system proxy
 ```
+
+## License
+
+Copyright (C) 2026 nkd3v
+
+Proxy Anything is free software: you can redistribute it and/or modify it under the
+terms of the [GNU General Public License](LICENSE) as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later version.
+If you distribute it or a modified version, you must provide the source code under the
+same license. It comes without any warranty.
+
+SPDX-License-Identifier: GPL-3.0-or-later
