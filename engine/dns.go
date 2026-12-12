@@ -20,6 +20,8 @@ import (
 // Addressed by IP so that resolving never depends on resolving.
 var dohServers = []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query", "https://9.9.9.9/dns-query"}
 
+var dnsPort uint16 = 53 // of the physical network's resolvers; tests change it
+
 // Resolver answers the queries caught by the tunnel.
 type Resolver struct {
 	servers []string
@@ -142,7 +144,7 @@ func directQuery(ctx context.Context, dial dialFunc, servers []netip.Addr, query
 	err := errors.New("the network has no DNS server")
 	for _, s := range servers {
 		var answer []byte
-		if answer, err = udpQuery(ctx, dial, netip.AddrPortFrom(s, 53), query); err == nil {
+		if answer, err = udpQuery(ctx, dial, netip.AddrPortFrom(s, dnsPort), query); err == nil {
 			return answer, nil
 		}
 	}

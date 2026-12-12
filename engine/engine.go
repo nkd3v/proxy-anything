@@ -138,14 +138,8 @@ func (e *Engine) Refresh(ctx context.Context) {
 		e.up.Store(&s)
 	}
 
-	dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	conn, err := e.dialPhysical(dctx, "tcp", want.Addr())
-	cancel()
 	wasReachable := next.reachable
-	next.reachable = err == nil
-	if err == nil {
-		conn.Close()
-	}
+	next.reachable = e.proxyAnswers(ctx, *want)
 	if next.reachable && (!wasReachable || time.Since(e.probed) > time.Minute) {
 		if !wasReachable && want.Loopback() {
 			e.owner.Locate(want.Port) // it may have restarted
@@ -156,6 +150,17 @@ func (e *Engine) Refresh(ctx context.Context) {
 		e.probed = time.Now()
 	}
 	e.up.Store(&next)
+}
+
+func (e *Engine) proxyAnswers(ctx context.Context, u Upstream) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	conn, err := e.dialPhysical(ctx, "tcp", u.Addr())
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
 }
 
 // probe learns what the proxy can carry.
@@ -434,6 +439,11 @@ func (e *Engine) resolve(query []byte) []byte {
 		return emptyReply(query, dnsmessage.RCodeSuccess)
 	} else {
 		answer, err = e.resolver.dohQuery(ctx, query)
+		if err != nil && !e.proxyAnswers(ctx, up.Upstream) {
+			// It went down since the last Refresh. Failing now would outlast that:
+			// macOS caches the failure, and the proxy app could not reconnect.
+			answer, err = directQuery(ctx, e.dialPhysical, sys.DNS, query)
+		}
 	}
 	if err != nil {
 		return emptyReply(query, dnsmessage.RCodeServerFailure)

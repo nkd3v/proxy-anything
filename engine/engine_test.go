@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -588,6 +589,86 @@ func TestParseProxySettings(t *testing.T) {
 	if s := parseProxySettings(map[string]any{"ProxyAutoConfigEnable": 1.0}); s.Upstream != nil || !s.PAC {
 		t.Error("PAC not detected")
 	}
+}
+
+// A proxy app that switches servers stops its proxy and at once looks up its own
+// API. macOS caches a failed answer, so even one SERVFAIL here strands the app.
+func TestDNSSurvivesProxyStopping(t *testing.T) {
+	answerWith := func(q []byte, last byte) []byte {
+		var m dnsmessage.Message
+		m.Unpack(q)
+		m.Response = true
+		m.Answers = []dnsmessage.Resource{{
+			Header: dnsmessage.ResourceHeader{Name: m.Questions[0].Name, Class: dnsmessage.ClassINET, TTL: 60},
+			Body:   &dnsmessage.AResource{A: [4]byte{203, 0, 113, last}}}}
+		b, _ := m.Pack()
+		return b
+	}
+	const viaProxy, direct = 1, 2
+	doh := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		q, _ := io.ReadAll(req.Body)
+		w.Write(answerWith(q, viaProxy))
+	}))
+	doh.EnableHTTP2 = true
+	doh.StartTLS()
+	defer doh.Close()
+	local, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	go func() {
+		b := make([]byte, 2048)
+		for {
+			n, a, err := local.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			local.WriteTo(answerWith(b[:n], direct), a)
+		}
+	}()
+	defer func(p uint16) { dnsPort = p }(dnsPort)
+	dnsPort = uint16(local.LocalAddr().(*net.UDPAddr).Port)
+
+	var dohDown atomic.Bool
+	p := startProxy(t, func(target string) string {
+		if target == "192.0.2.53:443" && !dohDown.Load() {
+			return doh.Listener.Addr().String()
+		}
+		return ""
+	})
+	r := newRig(t, &Upstream{ProxyHTTP, "127.0.0.1", p.port()})
+	r.state.DNS = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+	r.Refresh(t.Context())
+	r.resolver.servers = []string{"https://192.0.2.53/dns-query"}
+	r.resolver.trans.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+
+	check := func(when string, code dnsmessage.RCode, last byte) {
+		t.Helper()
+		var m dnsmessage.Message
+		if err := m.Unpack(r.resolve(dnsQuery("api.example.", dnsmessage.TypeA))); err != nil {
+			t.Fatal(err)
+		}
+		if m.RCode != code {
+			t.Fatalf("%s: %v, want %v", when, m.RCode, code)
+		}
+		if code == dnsmessage.RCodeSuccess && m.Answers[0].Body.(*dnsmessage.AResource).A[3] != last {
+			t.Fatalf("%s: answered by the wrong resolver: %v", when, m.Answers)
+		}
+	}
+	check("proxy up", dnsmessage.RCodeSuccess, viaProxy)
+
+	// A working proxy that cannot reach the resolver is no reason to go around it.
+	dohDown.Store(true)
+	doh.CloseClientConnections()
+	check("resolver down", dnsmessage.RCodeServerFailure, 0)
+	dohDown.Store(false)
+	check("resolver back", dnsmessage.RCodeSuccess, viaProxy)
+
+	// The proxy stops. No Refresh: the engine has not noticed yet.
+	p.ln.Close()
+	doh.CloseClientConnections()
+	check("proxy just stopped", dnsmessage.RCodeSuccess, direct)
 }
 
 func TestOwnerFindsThisProcess(t *testing.T) {
